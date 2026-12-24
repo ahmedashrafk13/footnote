@@ -111,18 +111,18 @@ export FOOTNOTE_MODEL=gpt-4.1-mini FOOTNOTE_MODEL_BASE_URL=https://api.openai.co
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
   ask[Question + signed token] --> api[API]
-  api -->|"SET LOCAL ROLE, user id"| pg
+  api -->|act as this user| rls
   subgraph pg[Postgres 16 + pgvector]
-    rls{{Row-level security}} --> bm25[BM25 over postings]
-    rls --> hnsw[HNSW, iterative scan]
+    rls{{Row-level security}} --> bm25[BM25 keyword search]
+    rls --> hnsw[Vector search]
   end
-  bm25 --> fuse[Rank fusion]
-  hnsw --> fuse --> rerank[Cross-encoder, fused again]
-  rerank --> model[Language model:<br/>one JSON claim per line]
-  model --> check{Quote in<br/>the source?}
-  check -->|yes| show[Streamed sentence]
+  bm25 --> fuse[Fuse rankings, rerank, fuse again]
+  hnsw --> fuse
+  fuse --> model[Language model writes one claim per line]
+  model --> check{Quote in the source?}
+  check -->|yes| show[Sentence shown]
   check -->|no| hold[Held back, counted]
 ```
 
