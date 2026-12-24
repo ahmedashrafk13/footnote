@@ -176,9 +176,10 @@ async def main() -> int:
             **reports,
             "latency": latency,
             "dense_plans": plans,
-            "ranked_articles": ranked,
         },
     )
+    ranking = json.dumps(ranked, separators=(",", ":"))
+    Path("results", args.out).with_suffix(".ranked.json").write_text(ranking, "utf-8")
     for split, result in reports.items():
         print(f"\n{split}: {result['questions']} questions")
         for system, row in result["systems"].items():
