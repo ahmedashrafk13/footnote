@@ -49,6 +49,7 @@ jobs:
           - { name: update-cost, run: "python -m evals.update_cost data/corpus.jsonl" }
           - { name: demo, run: "python -m evals.demo retrieve results/demo-passages.json" }
           - { name: passages, run: "python -m evals.passages data/expert.jsonl --out results/passages.jsonl" }
+          - { name: passages-dev, run: "python -m evals.passages data/simulated.jsonl --out results/passages-dev.jsonl" }
     services:
       postgres: *postgres
     steps:
