@@ -95,6 +95,16 @@ export function App() {
   const note = (source: number) => order.indexOf(source) + 1;
   const busy = state.phase === "searching" || state.phase === "writing";
 
+  const questions = (
+    <ul className="suggested">
+      {suggested.filter((q) => q !== asked).map((q) => (
+        <li key={q}>
+          <button onClick={() => { window.scrollTo(0, 0); void run(q, reader); }} disabled={!reader}>{q}</button>
+        </li>
+      ))}
+    </ul>
+  );
+
   return (
     <>
       <header>
@@ -138,15 +148,7 @@ export function App() {
             </p>
           </section>
         )}
-        {(!asked || RECORDED) && (
-          <ul className="suggested">
-            {suggested.map((q) => (
-              <li key={q}>
-                <button aria-pressed={q === asked} onClick={() => void run(q, reader)} disabled={!reader}>{q}</button>
-              </li>
-            ))}
-          </ul>
-        )}
+        {!asked && questions}
 
         {asked && (
           <div className="page">
@@ -208,6 +210,12 @@ export function App() {
               })}
             </aside>
           </div>
+        )}
+        {asked && RECORDED && (
+          <section className="more">
+            <h2>Other questions</h2>
+            {questions}
+          </section>
         )}
       </main>
       <footer>

@@ -35,7 +35,7 @@ fieldset span:hover { border-color: var(--moss); }
 fieldset input:checked + span { border-color: #d98a5f; font-weight: 600; }
 fieldset input:focus-visible + span { outline: 2px solid var(--cream); outline-offset: 2px; }
 
-main { flex: 1; width: 100%; max-width: 78rem; margin: 0 auto; padding: 2.2rem clamp(1rem, 4vw, 3.5rem) 4rem; }
+main { flex: 1; width: 100%; max-width: 82rem; margin: 0; padding: 2.2rem clamp(1rem, 4vw, 3.5rem) 4rem; }
 form > label { display: block; font-weight: 600; margin-bottom: 0.4rem; }
 .ask { display: flex; max-width: 46rem; }
 .ask input {
@@ -59,7 +59,7 @@ form > label { display: block; font-weight: 600; margin-bottom: 0.4rem; }
   width: 100%; min-height: 2.9rem; padding: 0.6rem 0; text-align: left; font: inherit; color: inherit;
   background: none; border: 0; cursor: pointer;
 }
-.suggested button:hover, .suggested button[aria-pressed="true"] { color: var(--rust); }
+.suggested button:hover { color: var(--rust); }
 
 .page { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 3rem clamp(2rem, 5vw, 5rem); margin-top: 2.6rem; }
 article h1 { font: 500 1.65rem / 1.25 "Literata Variable", serif; margin-bottom: 1.1rem; text-wrap: balance; }
@@ -82,9 +82,13 @@ article h1 { font: 500 1.65rem / 1.25 "Literata Variable", serif; margin-bottom:
 .number { position: absolute; left: 0; font-weight: 600; color: var(--rust); }
 .note h2 { font-size: 0.98rem; font-weight: 600; line-height: 1.4; }
 .section { font-size: 0.88rem; color: var(--moss); }
-blockquote { margin-top: 0.5rem; max-height: 15rem; overflow-y: auto; white-space: pre-line; font-size: 0.92rem; color: #3b5245; }
+blockquote { scrollbar-width: thin; scrollbar-color: #b9b59c transparent; margin-top: 0.5rem; max-height: 15rem; overflow-y: auto; white-space: pre-line; font-size: 0.92rem; color: #3b5245; }
 mark { color: var(--forest); background: var(--marked); }
 .note.on mark { background: #e9bd86; }
+
+.more { margin-top: 2.6rem; }
+.more h2 { font-size: 1rem; }
+.more .suggested { margin-top: 0.7rem; }
 
 footer { padding: 1rem clamp(1rem, 4vw, 3.5rem); font-size: 0.85rem; color: var(--moss); border-top: 1px solid var(--line); }
 
