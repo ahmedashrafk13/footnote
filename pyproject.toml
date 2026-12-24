@@ -42,7 +42,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "ASYNC", "S"]
 ignore = ["RUF001", "RUF002"]
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106"]
-"evals/*" = ["S101", "S311"]
+"evals/*" = ["S101", "S311", "ASYNC240"]
 
 [tool.mypy]
 strict = true

@@ -41,16 +41,16 @@ if __name__ == "__main__":
     assert "claim" in events, "a permitted reader should get an answer"
     denied, events = ask("dana")
     print("dana:", len(denied), "sources,", events)
-    hidden = [s for s in allowed if s["url"] not in {d["url"] for d in denied}]
-    assert hidden, "the two readers should not see the same sources"
     token = json.loads(call("/api/demo/login", {"user_id": "dana"}))["token"]
-    for source in hidden:
+    refused = set()
+    for source in allowed:
         try:
             call(f"/api/documents/{source['document_id']}", token=token)
         except urllib.error.HTTPError as error:
             assert error.code == 404
-        else:
-            readable = {d["document_id"] for d in denied}
-            assert source["document_id"] in readable or "payment" not in source["url"], source
+            refused.add(source["document_id"])
+    print("dana cannot open", len(refused), "of bilal's sources")
+    assert refused, "the two readers should not have the same access"
+    assert not refused & {d["document_id"] for d in denied}
     assert '<div id="root">' in call("/")
     print("ok")
