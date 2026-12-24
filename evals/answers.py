@@ -1,17 +1,17 @@
 """Are the answers right, are the quotes real support, and does a blocked reader get a refusal?
 
 Needs an OpenAI-compatible endpoint (FOOTNOTE_MODEL, FOOTNOTE_MODEL_BASE_URL,
-FOOTNOTE_MODEL_API_KEY). Grades come from a model, so a second, different model regrades a
-sample and the agreement between the two is reported next to the scores.
+FOOTNOTE_MODEL_API_KEY). Grades come from a model, so a second, different model grades the same
+answers and the agreement between the two is reported next to the scores.
 
-    python -m evals.answers results/passages.jsonl --judge gpt-4.1-mini
+    python -m evals.answers results/passages.jsonl
+    python -m evals.answers results/passages-dev.jsonl --limit 120 --quick --out answers-dev.json
 """
 
 import argparse
 import asyncio
 import hashlib
 import json
-import random
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
@@ -19,7 +19,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from evals.common import SEED, bootstrap, mean, write
+from evals.common import bootstrap, mean, write
 from footnote.answer import SYSTEM_PROMPT, Answer, Usage, answer
 from footnote.config import Settings
 from footnote.models import ChatModel, user_prompt
@@ -121,9 +121,11 @@ def summary(values: Sequence[float]) -> dict[str, Any]:
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("passages", type=Path)
-    parser.add_argument("--judge", default="gpt-4.1-mini")
-    parser.add_argument("--second-judge", default="gpt-6-sol")
-    parser.add_argument("--second-sample", type=int, default=60)
+    parser.add_argument("--judge", default="gpt-6-sol", help="grades the answers")
+    parser.add_argument("--second-judge", default="gpt-4.1-mini")
+    parser.add_argument("--support-judge", default="gpt-4.1-mini", help="checks each quote")
+    parser.add_argument("--quick", action="store_true", help="skip the baseline and second judge")
+    parser.add_argument("--out", default="answers.json")
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
     settings = Settings()
@@ -184,7 +186,7 @@ async def main() -> None:
             verdicts = await asyncio.gather(
                 *(
                     client.ask(
-                        args.judge,
+                        args.support_judge,
                         SUPPORT,
                         "\n".join(
                             f"Heading: {passages[q.source - 1].heading}\nQuote: {q.quote}"
@@ -207,11 +209,11 @@ async def main() -> None:
         grade = await client.ask(args.judge, GRADE, grading_input(row, text))
         return str(grade["grade"])
 
-    allowed = [r for r in rows if r["reader"] == "permitted"]
+    allowed = [r for r in rows if r["reader"] == "permitted" and not args.quick]
     no_sources = await asyncio.gather(*(closed_book(r) for r in allowed))
 
     answered = [g for g in graded if g["claims"]]
-    sample = random.Random(SEED).sample(answered, min(args.second_sample, len(answered)))
+    sample = [] if args.quick else answered
     second = await asyncio.gather(
         *(
             client.ask(
@@ -243,12 +245,9 @@ async def main() -> None:
                 "of": written,
             },
         }
-    write(
-        "answers.json",
-        {
-            "model": settings.model,
-            "judge": args.judge,
-            "readers": readers,
+    full: dict[str, Any] = {}
+    if not args.quick:
+        full = {
             "closed_book_correct": summary([float(g == "correct") for g in no_sources]),
             "closed_book_wrong": summary([float(g == "wrong") for g in no_sources]),
             "judge_agreement": {
@@ -259,6 +258,15 @@ async def main() -> None:
                 "first": Counter(first_labels),
                 "second": Counter(second_labels),
             },
+        }
+    write(
+        args.out,
+        {
+            "model": settings.model,
+            "judge": args.judge,
+            "support_judge": args.support_judge,
+            "readers": readers,
+            **full,
             "tokens": dict(client.tokens),
             "answers": graded,
         },
