@@ -33,6 +33,8 @@ FROM hits h JOIN df d USING (lexeme) CROSS JOIN stats s
 GROUP BY h.id ORDER BY score DESC, h.id LIMIT %(k)s
 """
 
+DENSE = "SELECT id FROM chunks ORDER BY embedding <=> %s::vector LIMIT %s"
+
 
 @dataclass(frozen=True)
 class Passage:
@@ -63,9 +65,7 @@ async def dense(conn: Conn, vector: Vector, k: int = CANDIDATES) -> list[int]:
     await conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
     await conn.execute("SET LOCAL hnsw.ef_search = 100")
     literal = "[" + ",".join(f"{x:.6g}" for x in vector) + "]"
-    rows = await conn.execute(
-        "SELECT id FROM chunks ORDER BY embedding <=> %s::vector LIMIT %s", (literal, k)
-    )
+    rows = await conn.execute(DENSE, (literal, k))
     return [r[0] for r in await rows.fetchall()]
 
 
@@ -123,6 +123,10 @@ async def retrieve(conn: Conn, encoder: Encoder, query: str, k: int = 8) -> Retr
         encoder.rerank, query, [f"{p.heading}\n{p.body}" for p in candidates]
     )
     lap("rerank")
-    ranked = sorted(zip(candidates, scores, strict=True), key=lambda pair: -pair[1])
-    scored = [Passage(**{**vars(p), "score": round(s, 3)}) for p, s in ranked]
+    ranked = {p.chunk_id: (p, s) for p, s in zip(candidates, scores, strict=True)}
+    by_reranker = sorted(ranked, key=lambda i: -ranked[i][1])
+    # The reranker alone was no better than the ranking it was given. Its vote combined with
+    # that ranking was, on both question sets.
+    final = [ranked[i] for i in fuse([[p.chunk_id for p in candidates], by_reranker])]
+    scored = [Passage(**{**vars(p), "score": round(s, 3)}) for p, s in final]
     return Retrieval(limit_per_document(scored, k), timings)

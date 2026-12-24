@@ -44,7 +44,7 @@ async def main() -> None:
         await conn.execute("CREATE INDEX ON bench USING hnsw (embedding vector_cosine_ops)")
         await conn.execute("ANALYZE bench")
         rows = await conn.execute("SELECT id, embedding::text FROM bench ORDER BY id")
-        vectors = dict(await rows.fetchall())
+        vectors: dict[int, str] = dict(await rows.fetchall())
         # Real chunk vectors serve as queries; each one is excluded from its own results.
         probes = rng.sample(sorted(vectors), QUERIES)
 

@@ -7,7 +7,9 @@ Choices are made on the development questions; the test questions are only repor
 
 import argparse
 import asyncio
+import json
 import math
+import re
 import sys
 import time
 from collections.abc import Sequence
@@ -19,8 +21,8 @@ import psycopg_pool
 from evals.common import Question, bootstrap, mean, questions, write
 from footnote.config import Settings
 from footnote.db import Conn, as_user, resolve_url
-from footnote.embeddings import OnnxEncoder
-from footnote.retrieval import RERANK_DEPTH, bm25, dense, fuse, load
+from footnote.embeddings import OnnxEncoder, Vector
+from footnote.retrieval import DENSE, RERANK_DEPTH, bm25, dense, fuse, load
 
 # What you get from Postgres full-text search without writing a BM25 query.
 TS_RANK = """
@@ -65,16 +67,41 @@ async def rank(
     rows = await conn.execute(TS_RANK, {"q": question.text})
     ranked["ts_rank"] = [r[0] for r in await rows.fetchall()]
     ranked["hybrid"] = fuse([ranked["bm25"], ranked["dense"]])
-    passages = await load(conn, ranked["hybrid"][:RERANK_DEPTH])
-    texts = [f"{p.heading}\n{p.body}" for p in passages]
     for name, encoder in encoders.items():
-        clock = time.perf_counter()
-        relevance = encoder.rerank(question.text, texts)
-        lap(f"rerank {name}")
-        order = sorted(range(len(passages)), key=lambda i: -relevance[i])
-        ranked[f"rerank {name}"] = [passages[i].chunk_id for i in order]
-        ranked[f"hybrid + rerank {name}"] = fuse([ranked["hybrid"], ranked[f"rerank {name}"]])
+        # "dense" without BM25 shows whether keyword search still matters once there is a reranker.
+        for source in ("hybrid", "dense"):
+            shortlist = ranked[source][:RERANK_DEPTH]
+            passages = await load(conn, shortlist)
+            clock = time.perf_counter()
+            relevance = encoder.rerank(question.text, [f"{p.heading}\n{p.body}" for p in passages])
+            lap(f"rerank {name}")
+            order = sorted(range(len(passages)), key=lambda i: -relevance[i])
+            alone = [passages[i].chunk_id for i in order]
+            if source == "hybrid":
+                ranked[f"rerank {name}"] = alone
+            ranked[f"{source} + rerank {name}"] = fuse([shortlist, alone])
     return ranked
+
+
+async def dense_plans(conn: Conn, vector: Vector) -> dict[str, Any]:
+    """The plan Postgres picks for vector search under row security, and the index if forced."""
+    out = {}
+    for name, seqscan in (("chosen", "on"), ("index forced", "off")):
+        await conn.execute(f"SET LOCAL enable_seqscan = {seqscan}")
+        await conn.execute(f"SET LOCAL enable_sort = {seqscan}")
+        literal = "[" + ",".join(f"{x:.6g}" for x in vector) + "]"
+        query = "EXPLAIN (ANALYZE, FORMAT JSON) " + DENSE
+        runs = []
+        for _ in range(5):
+            row = await (await conn.execute(query, (literal, 50))).fetchone()
+            assert row
+            runs.append(row[0][0])
+        runs.sort(key=lambda r: r["Execution Time"])
+        out[name] = {
+            "median_ms": round(runs[2]["Execution Time"], 1),
+            "nodes": re.findall(r'"Node Type": "([^"]+)"', json.dumps(runs[2])),
+        }
+    return out
 
 
 def report(asked: Sequence[Question], ranked: dict[str, dict[str, list[str]]]) -> dict[str, Any]:
@@ -87,8 +114,11 @@ def report(asked: Sequence[Question], ranked: dict[str, dict[str, list[str]]]) -
             v = [row[metric] for row in rows]
             table[system][metric] = {"mean": round(mean(v), 4), "ci95": bootstrap(v)}
     steps = {}
+    small = [s.removeprefix("hybrid + ") for s in systems if s.startswith("hybrid + ")]
     pairs = [("ts_rank", "bm25"), ("bm25", "hybrid"), ("dense", "hybrid")]
-    for before, after in pairs + [("hybrid", s) for s in systems if "rerank" in s]:
+    pairs += [("hybrid", s) for s in systems if "rerank" in s]
+    pairs += [(f"dense + {s}", f"hybrid + {s}") for s in small]
+    for before, after in pairs:
         both = zip(values[after], values[before], strict=True)
         gaps = [a["ndcg@10"] - b["ndcg@10"] for a, b in both]
         steps[f"{before} -> {after}"] = {"ndcg@10": round(mean(gaps), 4), "ci95": bootstrap(gaps)}
@@ -117,7 +147,7 @@ async def main() -> int:
     ) as pool:
         async with pool.connection() as conn:
             rows = await conn.execute("SELECT id, document_id FROM chunks")
-            owner = dict(await rows.fetchall())
+            owner: dict[int, str] = dict(await rows.fetchall())
         for question in [q for split in asked.values() for q in split]:
             async with as_user(pool, "amara") as conn:
                 found = await rank(conn, encoders, question, spent)
@@ -125,6 +155,10 @@ async def main() -> int:
                 system: list(dict.fromkeys(owner[c] for c in ids))[:10]
                 for system, ids in found.items()
             }
+
+        async with as_user(pool, "amara") as conn:
+            await dense(conn, probe := next(iter(encoders.values())).query("connect my domain"))
+            plans = await dense_plans(conn, probe)
 
     latency = {}
     for name, times in spent.items():
@@ -141,6 +175,7 @@ async def main() -> int:
             "documents": len(set(owner.values())),
             **reports,
             "latency": latency,
+            "dense_plans": plans,
             "ranked_articles": ranked,
         },
     )
@@ -150,7 +185,7 @@ async def main() -> int:
             print(f"  {system:44}", {m: r["mean"] for m, r in row.items()})
         for step, row in result["paired_steps"].items():
             print(f"  {step:60}", row["ndcg@10"], [round(x, 3) for x in row["ci95"]])
-    print("\n", latency)
+    print("\n", latency, "\n", plans)
     final: float = reports["test"]["systems"]["hybrid"]["ndcg@10"]["mean"]
     return 1 if args.min_ndcg is not None and final < args.min_ndcg else 0
 
