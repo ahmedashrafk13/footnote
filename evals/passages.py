@@ -32,6 +32,7 @@ async def main() -> None:
     settings = Settings()
     encoder = OnnxEncoder(settings.embedding_model, settings.rerank_model)
     asked = questions(args.file)
+    args.out.parent.mkdir(exist_ok=True)
     async with await psycopg.AsyncConnection.connect(resolve_url(settings.database_url)) as conn:
         locked = (await ensure_groups(conn, ["nobody"]))["nobody"]
         await conn.commit()

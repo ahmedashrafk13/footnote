@@ -2,8 +2,12 @@
 name: eval
 on:
   workflow_dispatch:
+    inputs:
+      corpus_run:
+        description: Id of an earlier run whose embedded corpus to reuse (empty embeds it again)
 permissions:
   contents: read
+  actions: read
 
 env:
   FOOTNOTE_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
@@ -11,6 +15,7 @@ env:
 
 jobs:
   seed:
+    if: inputs.corpus_run == ''
     runs-on: ubuntu-latest
     services:
       postgres: &postgres
@@ -33,6 +38,7 @@ jobs:
 
   measure:
     needs: seed
+    if: ${{ !cancelled() && needs.seed.result != 'failure' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -53,7 +59,10 @@ jobs:
       - run: pip install -e .
       - run: python -m evals.fetch
       - uses: actions/download-artifact@v8
-        with: { name: corpus }
+        with:
+          name: corpus
+          run-id: ${{ inputs.corpus_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Restore the seeded corpus
         run: |
           docker exec pg psql -U postgres -c 'CREATE ROLE footnote_app NOLOGIN NOBYPASSRLS'
