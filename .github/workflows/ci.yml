@@ -58,4 +58,4 @@ jobs:
       - run: pip install -e .
       - run: footnote seed evals/fixtures/corpus.jsonl
       - name: Fail if retrieval quality drops
-        run: python -m evals.retrieval evals/fixtures/questions.jsonl --out gate.json --min-ndcg 0.5
+        run: python -m evals.retrieval --test evals/fixtures/questions.jsonl --out gate.json --min-ndcg 0.84

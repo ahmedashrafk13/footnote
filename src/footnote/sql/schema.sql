@@ -93,8 +93,11 @@ CREATE POLICY read_documents ON documents FOR SELECT USING (acl && (SELECT calle
 DROP POLICY IF EXISTS read_chunks ON chunks;
 CREATE POLICY read_chunks ON chunks FOR SELECT USING (acl && (SELECT caller_groups()));
 DROP POLICY IF EXISTS read_postings ON postings;
+-- IN, not EXISTS: the planner cannot estimate how many rows an ACL lets through and guesses
+-- very few. With EXISTS it then checks postings one index lookup at a time; IN is hashed
+-- once per query, which made keyword search about four times faster.
 CREATE POLICY read_postings ON postings FOR SELECT
-    USING (EXISTS (SELECT 1 FROM chunks c WHERE c.id = chunk_id));
+    USING (chunk_id IN (SELECT id FROM chunks));
 
 DO $$ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'footnote_app') THEN

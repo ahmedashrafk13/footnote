@@ -1,6 +1,8 @@
-"""Does each retrieval stage earn its place? 400 real support questions, article-level labels.
+"""Does each retrieval stage earn its place?
 
-python -m evals.retrieval data/expert.jsonl data/simulated.jsonl
+Choices are made on the development questions; the test questions are only reported.
+
+    python -m evals.retrieval --dev data/simulated.jsonl --test data/expert.jsonl
 """
 
 import argparse
@@ -10,6 +12,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import psycopg_pool
 
@@ -27,11 +30,7 @@ WHERE c.id IN (SELECT chunk_id FROM postings
                WHERE lexeme = ANY(tsvector_to_array(to_tsvector('english', %(q)s))))
 ORDER BY ts_rank_cd(to_tsvector('english', c.heading || ' ' || c.body), q, 1) DESC, c.id LIMIT 50
 """
-SYSTEMS = ("ts_rank", "bm25", "dense", "hybrid", "hybrid+rerank")
-
-
-def articles(chunk_ids: Sequence[int], owner: dict[int, str]) -> list[str]:
-    return list(dict.fromkeys(owner[c] for c in chunk_ids))[:10]
+METRICS = ("recall@5", "recall@10", "ndcg@10", "mrr")
 
 
 def scores(ranked: Sequence[str], gold: Sequence[str]) -> dict[str, float]:
@@ -47,93 +46,112 @@ def scores(ranked: Sequence[str], gold: Sequence[str]) -> dict[str, float]:
 
 
 async def rank(
-    conn: Conn, encoder: OnnxEncoder, question: Question, owner: dict[int, str]
-) -> tuple[dict[str, list[str]], dict[str, float]]:
-    ranked: dict[str, list[int]] = {}
-    spent: dict[str, float] = {}
+    conn: Conn, encoders: dict[str, OnnxEncoder], question: Question, spent: dict[str, list[float]]
+) -> dict[str, list[int]]:
     clock = time.perf_counter()
-    vector = encoder.query(question.text)
-    spent["embed"] = time.perf_counter() - clock
-    for name, call in (("bm25", bm25(conn, question.text)), ("dense", dense(conn, vector))):
-        clock = time.perf_counter()
-        ranked[name] = await call
-        spent[name] = time.perf_counter() - clock
+
+    def lap(name: str) -> None:
+        nonlocal clock
+        now = time.perf_counter()
+        spent.setdefault(name, []).append((now - clock) * 1000)
+        clock = now
+
+    vector = next(iter(encoders.values())).query(question.text)
+    lap("embed")
+    ranked = {"bm25": await bm25(conn, question.text)}
+    lap("bm25")
+    ranked["dense"] = await dense(conn, vector)
+    lap("dense")
     rows = await conn.execute(TS_RANK, {"q": question.text})
     ranked["ts_rank"] = [r[0] for r in await rows.fetchall()]
     ranked["hybrid"] = fuse([ranked["bm25"], ranked["dense"]])
     passages = await load(conn, ranked["hybrid"][:RERANK_DEPTH])
-    clock = time.perf_counter()
-    relevance = encoder.rerank(question.text, [f"{p.heading}\n{p.body}" for p in passages])
-    spent["rerank"] = time.perf_counter() - clock
-    order = sorted(range(len(passages)), key=lambda i: -relevance[i])
-    ranked["hybrid+rerank"] = [passages[i].chunk_id for i in order]
-    return {name: articles(ids, owner) for name, ids in ranked.items()}, spent
+    texts = [f"{p.heading}\n{p.body}" for p in passages]
+    for name, encoder in encoders.items():
+        clock = time.perf_counter()
+        relevance = encoder.rerank(question.text, texts)
+        lap(f"rerank {name}")
+        order = sorted(range(len(passages)), key=lambda i: -relevance[i])
+        ranked[f"rerank {name}"] = [passages[i].chunk_id for i in order]
+        ranked[f"hybrid + rerank {name}"] = fuse([ranked["hybrid"], ranked[f"rerank {name}"]])
+    return ranked
+
+
+def report(asked: Sequence[Question], ranked: dict[str, dict[str, list[str]]]) -> dict[str, Any]:
+    systems = list(ranked[asked[0].id])
+    values = {s: [scores(ranked[q.id][s], q.gold) for q in asked] for s in systems}
+    table: dict[str, dict[str, Any]] = {}
+    for system, rows in values.items():
+        table[system] = {}
+        for metric in METRICS:
+            v = [row[metric] for row in rows]
+            table[system][metric] = {"mean": round(mean(v), 4), "ci95": bootstrap(v)}
+    steps = {}
+    pairs = [("ts_rank", "bm25"), ("bm25", "hybrid"), ("dense", "hybrid")]
+    for before, after in pairs + [("hybrid", s) for s in systems if "rerank" in s]:
+        both = zip(values[after], values[before], strict=True)
+        gaps = [a["ndcg@10"] - b["ndcg@10"] for a, b in both]
+        steps[f"{before} -> {after}"] = {"ndcg@10": round(mean(gaps), 4), "ci95": bootstrap(gaps)}
+    return {"questions": len(asked), "systems": table, "paired_steps": steps}
 
 
 async def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("files", type=Path, nargs="+")
+    parser.add_argument("--dev", type=Path)
+    parser.add_argument("--test", type=Path, required=True)
+    parser.add_argument("--rerankers", nargs="*", default=[Settings().rerank_model])
     parser.add_argument("--out", default="retrieval.json")
-    parser.add_argument("--min-ndcg", type=float, help="exit 1 if hybrid+rerank falls below this")
+    parser.add_argument("--min-ndcg", type=float, help="exit 1 if hybrid scores below this")
     args = parser.parse_args()
     settings = Settings()
-    encoder = OnnxEncoder(settings.embedding_model, settings.rerank_model)
-    asked = [q for f in args.files for q in questions(f)]
-    per_question: dict[str, dict[str, list[str]]] = {}
-    timings: dict[str, list[float]] = {}
+    encoders = {
+        name.rsplit("/", 1)[-1]: OnnxEncoder(settings.embedding_model, name)
+        for name in args.rerankers
+    }
+    splits = {"dev": args.dev, "test": args.test}
+    asked = {name: questions(path) for name, path in splits.items() if path}
+    ranked: dict[str, dict[str, list[str]]] = {}
+    spent: dict[str, list[float]] = {}
     async with psycopg_pool.AsyncConnectionPool(
         resolve_url(settings.database_url), min_size=1, max_size=1, open=False
     ) as pool:
         async with pool.connection() as conn:
             rows = await conn.execute("SELECT id, document_id FROM chunks")
             owner = dict(await rows.fetchall())
-        for number, question in enumerate(asked, start=1):
+        for question in [q for split in asked.values() for q in split]:
             async with as_user(pool, "amara") as conn:
-                per_question[question.id], spent = await rank(conn, encoder, question, owner)
-            for name, seconds in spent.items():
-                timings.setdefault(name, []).append(seconds * 1000)
-            print(f"{number}/{len(asked)}", end="\r", flush=True)
+                found = await rank(conn, encoders, question, spent)
+            ranked[question.id] = {
+                system: list(dict.fromkeys(owner[c] for c in ids))[:10]
+                for system, ids in found.items()
+            }
 
-    table: dict[str, dict[str, object]] = {}
-    values = {s: [scores(per_question[q.id][s], q.gold) for q in asked] for s in SYSTEMS}
-    for system in SYSTEMS:
-        table[system] = {}
-        for metric in ("recall@5", "recall@10", "ndcg@10", "mrr"):
-            v = [row[metric] for row in values[system]]
-            table[system][metric] = {"mean": round(mean(v), 4), "ci95": bootstrap(v)}
-    steps = {}
-    for before, after in (
-        ("ts_rank", "bm25"),
-        ("bm25", "hybrid"),
-        ("dense", "hybrid"),
-        ("hybrid", "hybrid+rerank"),
-    ):
-        pairs = zip(values[after], values[before], strict=True)
-        gaps = [a["ndcg@10"] - b["ndcg@10"] for a, b in pairs]
-        steps[f"{before} -> {after}"] = {"ndcg@10": round(mean(gaps), 4), "ci95": bootstrap(gaps)}
     latency = {}
-    for name, v in timings.items():
-        v.sort()
+    for name, times in spent.items():
+        times.sort()
         latency[name] = {
-            "p50_ms": round(v[len(v) // 2], 1),
-            "p95_ms": round(v[int(len(v) * 0.95)], 1),
+            "p50_ms": round(times[len(times) // 2], 1),
+            "p95_ms": round(times[int(len(times) * 0.95)], 1),
         }
+    reports = {name: report(split, ranked) for name, split in asked.items()}
     write(
         args.out,
         {
-            "questions": len(asked),
             "chunks": len(owner),
             "documents": len(set(owner.values())),
-            "systems": table,
-            "paired_steps": steps,
+            **reports,
             "latency": latency,
-            "ranked_articles": per_question,
+            "ranked_articles": ranked,
         },
     )
-    for system in SYSTEMS:
-        print(system.ljust(16), {m: r["mean"] for m, r in table[system].items()})  # type: ignore[index]
-    print(steps, latency, sep="\n")
-    final = mean([row["ndcg@10"] for row in values["hybrid+rerank"]])
+    for split, result in reports.items():
+        print(f"\n{split}: {result['questions']} questions")
+        for system, row in result["systems"].items():
+            print(f"  {system:44}", {m: r["mean"] for m, r in row.items()})
+        for step, row in result["paired_steps"].items():
+            print(f"  {step:60}", row["ndcg@10"], [round(x, 3) for x in row["ci95"]])
+    print("\n", latency)
+    final: float = reports["test"]["systems"]["hybrid"]["ndcg@10"]["mean"]
     return 1 if args.min_ndcg is not None and final < args.min_ndcg else 0
 
 

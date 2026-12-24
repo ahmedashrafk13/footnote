@@ -38,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: retrieval, run: "python -m evals.retrieval data/expert.jsonl data/simulated.jsonl" }
+          - { name: retrieval, run: "python -m evals.retrieval --dev data/simulated.jsonl --test data/expert.jsonl --rerankers Xenova/ms-marco-MiniLM-L-6-v2 Xenova/ms-marco-MiniLM-L-12-v2 jinaai/jina-reranker-v1-turbo-en" }
           - { name: filtered, run: "python -m evals.filtered_search" }
           - { name: update-cost, run: "python -m evals.update_cost data/corpus.jsonl" }
           - { name: passages, run: "python -m evals.passages data/expert.jsonl --out results/passages.jsonl" }

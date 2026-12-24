@@ -201,10 +201,7 @@ async def main() -> None:
             "judge_agreement": {
                 "second_judge": args.second_judge,
                 "n": len(sample),
-                "raw": round(
-                    mean([float(a == b) for a, b in zip(first_labels, second_labels, strict=True)]),
-                    3,
-                ),
+                "raw": round(mean(agree), 3),
                 "kappa": round(kappa(first_labels, second_labels), 3),
                 "first": Counter(first_labels),
                 "second": Counter(second_labels),
