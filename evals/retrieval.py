@@ -47,7 +47,7 @@ def scores(ranked: Sequence[str], gold: Sequence[str]) -> dict[str, float]:
 
 
 async def rank(
-    conn: Conn, encoder: OnnxEncoder, question: Question, owner: dict[int, str], skip_slow: bool
+    conn: Conn, encoder: OnnxEncoder, question: Question, owner: dict[int, str]
 ) -> tuple[dict[str, list[str]], dict[str, float]]:
     ranked: dict[str, list[int]] = {}
     spent: dict[str, float] = {}
@@ -58,9 +58,8 @@ async def rank(
         clock = time.perf_counter()
         ranked[name] = await call
         spent[name] = time.perf_counter() - clock
-    if not skip_slow:
-        rows = await conn.execute(TS_RANK, {"q": question.text})
-        ranked["ts_rank"] = [r[0] for r in await rows.fetchall()]
+    rows = await conn.execute(TS_RANK, {"q": question.text})
+    ranked["ts_rank"] = [r[0] for r in await rows.fetchall()]
     ranked["hybrid"] = fuse([ranked["bm25"], ranked["dense"]])
     passages = await load(conn, ranked["hybrid"][:RERANK_DEPTH])
     clock = time.perf_counter()
@@ -90,7 +89,7 @@ async def main() -> int:
             owner = dict(await rows.fetchall())
         for number, question in enumerate(asked, start=1):
             async with as_user(pool, "amara") as conn:
-                per_question[question.id], spent = await rank(conn, encoder, question, owner, False)
+                per_question[question.id], spent = await rank(conn, encoder, question, owner)
             for name, seconds in spent.items():
                 timings.setdefault(name, []).append(seconds * 1000)
             print(f"{number}/{len(asked)}", end="\r", flush=True)
@@ -109,17 +108,16 @@ async def main() -> int:
         ("dense", "hybrid"),
         ("hybrid", "hybrid+rerank"),
     ):
-        gaps = [
-            a["ndcg@10"] - b["ndcg@10"] for a, b in zip(values[after], values[before], strict=True)
-        ]
+        pairs = zip(values[after], values[before], strict=True)
+        gaps = [a["ndcg@10"] - b["ndcg@10"] for a, b in pairs]
         steps[f"{before} -> {after}"] = {"ndcg@10": round(mean(gaps), 4), "ci95": bootstrap(gaps)}
-    latency = {
-        name: {
-            "p50_ms": round(sorted(v)[len(v) // 2], 1),
-            "p95_ms": round(sorted(v)[int(len(v) * 0.95)], 1),
+    latency = {}
+    for name, v in timings.items():
+        v.sort()
+        latency[name] = {
+            "p50_ms": round(v[len(v) // 2], 1),
+            "p95_ms": round(v[int(len(v) * 0.95)], 1),
         }
-        for name, v in timings.items()
-    }
     write(
         args.out,
         {

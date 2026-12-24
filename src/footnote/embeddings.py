@@ -34,7 +34,11 @@ class OnnxEncoder:
         return TextCrossEncoder(self._rerank_name)
 
     def passages(self, texts: Sequence[str]) -> list[Vector]:
-        return list(self._embedder.passage_embed(list(texts), batch_size=16))
+        # Batches are padded to their longest text, so group texts of similar length.
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        vectors = self._embedder.passage_embed([texts[i] for i in order], batch_size=16)
+        by_index = dict(zip(order, vectors, strict=True))
+        return [by_index[i] for i in range(len(texts))]
 
     def query(self, text: str) -> Vector:
         vector: Vector = next(iter(self._embedder.query_embed(text)))
