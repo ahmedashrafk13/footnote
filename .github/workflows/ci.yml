@@ -1,0 +1,61 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FOOTNOTE_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: pyproject.toml }
+      - run: pip install -e .[dev]
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    services:
+      postgres: &postgres
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "${{ matrix.python }}", cache: pip, cache-dependency-path: pyproject.toml }
+      - run: pip install -e .[dev]
+      - run: pytest -q --durations=5
+
+  retrieval-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres: *postgres
+    env:
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.models
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: pyproject.toml }
+      - uses: actions/cache@v6
+        with: { path: .models, key: fastembed-bge-small-minilm-v1 }
+      - run: pip install -e .
+      - run: footnote seed evals/fixtures/corpus.jsonl
+      - name: Fail if retrieval quality drops
+        run: python -m evals.retrieval evals/fixtures/questions.jsonl --out gate.json --min-ndcg 0.5

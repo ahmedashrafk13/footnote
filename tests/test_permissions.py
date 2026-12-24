@@ -180,3 +180,13 @@ async def test_narrow_reader_still_gets_a_full_page(pool, encoder):
         await conn.execute("SET LOCAL enable_seqscan = off")
         await conn.execute("SET LOCAL enable_sort = off")
         assert len(await dense(conn, encoder.query("refund"), k=10)) == 10
+
+
+@pytest.mark.parametrize("table", ["documents", "chunks", "postings"])
+async def test_every_table_is_protected_on_its_own(pool, encoder, table):
+    """A future query that forgets to join a protected table must still see nothing."""
+    async with pool.connection() as conn:
+        await ingest(conn, [doc("p", "refund window", "payments")], encoder)
+    async with as_user(pool, "dana") as conn:
+        rows = await conn.execute(f"SELECT count(*) FROM {table}")  # noqa: S608
+        assert await rows.fetchone() == (0,)

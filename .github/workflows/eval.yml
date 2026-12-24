@@ -1,0 +1,64 @@
+# The full evaluation. Every retrieval number in the README comes from a run of this file.
+name: eval
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+env:
+  FOOTNOTE_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+  FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.models
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    services:
+      postgres: &postgres
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --name pg --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: pyproject.toml }
+      - uses: actions/cache@v6
+        with: { path: .models, key: fastembed-bge-small-minilm-v1 }
+      - run: pip install -e .
+      - run: python -m evals.fetch
+      - run: footnote seed data/corpus.jsonl
+      - run: docker exec pg pg_dump -U postgres -Fc postgres > corpus.dump
+      - uses: actions/upload-artifact@v7
+        with: { name: corpus, path: corpus.dump, retention-days: 7, compression-level: 0 }
+
+  measure:
+    needs: seed
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: retrieval, run: "python -m evals.retrieval data/expert.jsonl data/simulated.jsonl" }
+          - { name: filtered, run: "python -m evals.filtered_search" }
+          - { name: update-cost, run: "python -m evals.update_cost data/corpus.jsonl" }
+          - { name: passages, run: "python -m evals.passages data/expert.jsonl --out results/passages.jsonl" }
+    services:
+      postgres: *postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: pyproject.toml }
+      - uses: actions/cache@v6
+        with: { path: .models, key: fastembed-bge-small-minilm-v1 }
+      - run: pip install -e .
+      - run: python -m evals.fetch
+      - uses: actions/download-artifact@v8
+        with: { name: corpus }
+      - name: Restore the seeded corpus
+        run: |
+          docker exec pg psql -U postgres -c 'CREATE ROLE footnote_app NOLOGIN NOBYPASSRLS'
+          docker exec -i pg pg_restore -U postgres -d postgres --exit-on-error < corpus.dump
+          docker exec pg psql -U postgres -c 'ANALYZE'
+      - run: ${{ matrix.run }}
+      - uses: actions/upload-artifact@v7
+        with: { name: "results-${{ matrix.name }}", path: results/, retention-days: 30 }
