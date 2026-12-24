@@ -1,0 +1,30 @@
+# docker compose up --build, then open http://localhost:8080
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: footnote
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+
+  seed:
+    build: .
+    command: ["footnote", "seed", "sample/corpus.jsonl"]
+    environment: &app
+      FOOTNOTE_DATABASE_URL: postgresql://postgres:footnote@db:5432/postgres
+      FOOTNOTE_DEMO_LOGINS: "true"
+      # Leave unset to use the keyless extractive model.
+      FOOTNOTE_MODEL: ${FOOTNOTE_MODEL:-extractive}
+      FOOTNOTE_MODEL_BASE_URL: ${FOOTNOTE_MODEL_BASE_URL:-}
+      FOOTNOTE_MODEL_API_KEY: ${FOOTNOTE_MODEL_API_KEY:-}
+    depends_on:
+      db: { condition: service_healthy }
+
+  app:
+    build: .
+    environment: *app
+    ports: ["8080:8080"]
+    depends_on:
+      seed: { condition: service_completed_successfully }

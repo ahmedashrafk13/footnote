@@ -9,20 +9,23 @@ sample and the agreement between the two is reported next to the scores.
 
 import argparse
 import asyncio
+import hashlib
 import json
 import random
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from openai import AsyncOpenAI
 
 from evals.common import SEED, bootstrap, mean, write
-from footnote.answer import Answer, answer
+from footnote.answer import SYSTEM_PROMPT, Answer, Usage, answer
 from footnote.config import Settings
-from footnote.models import build_model
+from footnote.models import ChatModel, user_prompt
 from footnote.retrieval import Passage
+
+CONCURRENCY = 3
 
 GRADE = """\
 Grade a support answer against the reference written by a support expert.
@@ -39,12 +42,31 @@ no: the sentence adds, changes or generalises something.
 Reply with JSON: {"supported": "yes" | "no"}"""
 
 
+class Memo:
+    """Finished calls on disk, so a run stopped by a rate limit resumes without paying twice."""
+
+    def __init__(self, path: Path) -> None:
+        rows = path.read_text("utf-8").splitlines() if path.exists() else []
+        self._known: dict[str, Any] = dict(json.loads(row) for row in rows)
+        path.parent.mkdir(exist_ok=True)
+        self._file = path.open("a", encoding="utf-8", newline="\n")
+
+    async def get(self, call: Callable[[], Awaitable[Any]], *key: str) -> Any:
+        name = hashlib.sha256("\x00".join(key).encode()).hexdigest()
+        if name not in self._known:
+            self._known[name] = await call()
+            self._file.write(json.dumps([name, self._known[name]], ensure_ascii=False) + "\n")
+            self._file.flush()
+        return self._known[name]
+
+
 class Client:
     """Counts tokens per model so that the cost of a run is on record."""
 
-    def __init__(self, client: AsyncOpenAI) -> None:
+    def __init__(self, client: AsyncOpenAI, memo: Memo) -> None:
         self._client = client
-        self._slots = asyncio.Semaphore(8)
+        self._memo = memo
+        self._slots = asyncio.Semaphore(CONCURRENCY)
         self.tokens: Counter[str] = Counter()
 
     async def ask(self, model: str, system: str, user: str, *, as_json: bool = True) -> Any:
@@ -53,17 +75,25 @@ class Client:
         )
         if as_json:
             extra["response_format"] = {"type": "json_object"}
-        async with self._slots:
-            reply = await self._client.chat.completions.create(
-                model=model,
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                max_completion_tokens=500,
-                **extra,
-            )
-        assert reply.usage is not None
-        self.tokens[f"{model} input"] += reply.usage.prompt_tokens
-        self.tokens[f"{model} output"] += reply.usage.completion_tokens
-        content = reply.choices[0].message.content or ""
+
+        async def call() -> list[Any]:
+            async with self._slots:
+                reply = await self._client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    max_completion_tokens=500,
+                    **extra,
+                )
+            assert reply.usage is not None
+            content = reply.choices[0].message.content or ""
+            return [content, reply.usage.prompt_tokens, reply.usage.completion_tokens]
+
+        content, tokens_in, tokens_out = await self._memo.get(call, model, system, user)
+        self.tokens[f"{model} input"] += tokens_in
+        self.tokens[f"{model} output"] += tokens_out
         return json.loads(content) if as_json else content
 
 
@@ -97,20 +127,43 @@ async def main() -> None:
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
     settings = Settings()
-    model = build_model(settings)
-    client = Client(
-        AsyncOpenAI(api_key=settings.model_api_key, base_url=settings.model_base_url, max_retries=6)
+    memo = Memo(Path("data/answers-memo.jsonl"))
+    openai = AsyncOpenAI(
+        api_key=settings.model_api_key, base_url=settings.model_base_url, max_retries=30
     )
+    client = Client(openai, memo)
+    live = ChatModel(openai, settings.model, settings.reasoning_effort)
+    slots = asyncio.Semaphore(CONCURRENCY)
+
+    class Recorded:
+        """The production model, with its raw output kept so that reruns replay it."""
+
+        async def stream(
+            self, question: str, passages: Sequence[Passage], usage: Usage
+        ) -> AsyncIterator[str]:
+            async def call() -> list[Any]:
+                used = Usage()
+                async with slots:
+                    parts = [part async for part in live.stream(question, passages, used)]
+                return ["".join(parts), used.input_tokens, used.output_tokens]
+
+            prompt = user_prompt(question, passages)
+            text, tokens_in, tokens_out = await memo.get(
+                call, settings.model, SYSTEM_PROMPT, prompt
+            )
+            usage.input_tokens += tokens_in
+            usage.output_tokens += tokens_out
+            yield text
+
+    model = Recorded()
     rows = [json.loads(line) for line in args.passages.read_text("utf-8").splitlines()]
     rows = rows[: args.limit]
-    slots = asyncio.Semaphore(8)
 
     async def one(row: dict[str, Any]) -> dict[str, Any]:
         passages = [Passage(**p) for p in row["passages"]]
         result = Answer()
-        async with slots:
-            async for _ in answer(model, row["question"], passages, result):
-                pass
+        async for _ in answer(model, row["question"], passages, result):
+            pass
         client.tokens[f"{settings.model} input"] += result.usage.input_tokens
         client.tokens[f"{settings.model} output"] += result.usage.output_tokens
         text = " ".join(c.text for c in result.claims)

@@ -47,6 +47,7 @@ jobs:
           - { name: retrieval, run: "python -m evals.retrieval --dev data/simulated.jsonl --test data/expert.jsonl --rerankers Xenova/ms-marco-MiniLM-L-6-v2 Xenova/ms-marco-MiniLM-L-12-v2 jinaai/jina-reranker-v1-turbo-en" }
           - { name: filtered, run: "python -m evals.filtered_search" }
           - { name: update-cost, run: "python -m evals.update_cost data/corpus.jsonl" }
+          - { name: demo, run: "python -m evals.demo retrieve results/demo-passages.json" }
           - { name: passages, run: "python -m evals.passages data/expert.jsonl --out results/passages.jsonl" }
     services:
       postgres: *postgres

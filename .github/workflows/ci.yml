@@ -59,3 +59,22 @@ jobs:
       - run: footnote seed evals/fixtures/corpus.jsonl
       - name: Fail if retrieval quality drops
         run: python -m evals.retrieval --test evals/fixtures/questions.jsonl --out gate.json --min-ndcg 0.84
+
+  web:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: web } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up --build --detach --wait --wait-timeout 600 app || (docker compose logs; exit 1)
+      - run: timeout 60 bash -c 'until curl -sf localhost:8080/healthz; do sleep 1; done'
+      - run: python -m evals.smoke http://localhost:8080

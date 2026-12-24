@@ -1,0 +1,15 @@
+{
+  "machine": "Linux x86_64",
+  "seed": 7,
+  "documents_edited": 200,
+  "chunks_total": 1952,
+  "incremental": {
+    "chunks_embedded": 204,
+    "chunks_reused": 1748,
+    "seconds": 11.7
+  },
+  "full_rebuild": {
+    "chunks_embedded": 1952,
+    "seconds": 72.0
+  }
+}
