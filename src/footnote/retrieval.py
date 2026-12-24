@@ -64,9 +64,17 @@ async def dense(conn: Conn, vector: Vector, k: int = CANDIDATES) -> list[int]:
     # scan keeps walking the graph until k readable rows are found.
     await conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
     await conn.execute("SET LOCAL hnsw.ef_search = 100")
+    # Row security makes the planner misjudge the index. Left alone it reads and sorts the whole
+    # table, 65 ms on 33,706 chunks. The index takes under 1 ms for a reader who may see
+    # everything and, in evals/filtered_search.py, 35 ms for one who may see 1 chunk in 200.
+    await conn.execute("SET LOCAL enable_seqscan = off")
+    await conn.execute("SET LOCAL enable_sort = off")
     literal = "[" + ",".join(f"{x:.6g}" for x in vector) + "]"
     rows = await conn.execute(DENSE, (literal, k))
-    return [r[0] for r in await rows.fetchall()]
+    ids = [r[0] for r in await rows.fetchall()]
+    await conn.execute("SET LOCAL enable_seqscan = on")
+    await conn.execute("SET LOCAL enable_sort = on")
+    return ids
 
 
 def fuse(rankings: Sequence[Sequence[int]], k: int = RRF_K) -> list[int]:
@@ -125,8 +133,8 @@ async def retrieve(conn: Conn, encoder: Encoder, query: str, k: int = 8) -> Retr
     lap("rerank")
     ranked = {p.chunk_id: (p, s) for p, s in zip(candidates, scores, strict=True)}
     by_reranker = sorted(ranked, key=lambda i: -ranked[i][1])
-    # The reranker alone was no better than the ranking it was given. Its vote combined with
-    # that ranking was, on both question sets.
+    # On both question sets the reranker alone was no better than the ranking it was given,
+    # and the two combined were.
     final = [ranked[i] for i in fuse([[p.chunk_id for p in candidates], by_reranker])]
     scored = [Passage(**{**vars(p), "score": round(s, 3)}) for p, s in final]
     return Retrieval(limit_per_document(scored, k), timings)
